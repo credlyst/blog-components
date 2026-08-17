@@ -251,6 +251,86 @@ The defaults are neutral greys on purpose, so they do not fight whatever the sit
 
 ---
 
+## SEO
+
+Title, meta description, Open Graph, Twitter card, `article` JSON-LD and a canonical link. Build the descriptor once; feed it to whichever mechanism your stack has.
+
+The canonical comes from the snapshot's `canonical_url`, which Credlyst resolved from the workspace's setting — the Credlyst-hosted page, or this site. **Do not compute your own.** The whole point of that setting is that the API, the snapshots and these tags agree.
+
+### TanStack Start — `head()`
+
+```tsx
+import { createFileRoute } from '@tanstack/react-router'
+import { BlogPost, buildPostHead, fetchCredlystPost, isGone, toTanStackHead } from '@credlyst/blog'
+import { credlystConfig } from '../../credlyst.config'
+
+const seo = { siteUrl: 'https://acme.com', siteName: 'Acme', twitterHandle: '@acme' }
+
+export const Route = createFileRoute('/blog/$slug')({
+  loader: ({ params }) => fetchCredlystPost(credlystConfig, params.slug),
+  head: ({ loaderData }) =>
+    isGone(loaderData)
+      ? { meta: [{ title: 'No longer available' }] }
+      : toTanStackHead(buildPostHead(loaderData.post, credlystConfig, seo)),
+  component: () => (
+    <BlogPost
+      config={credlystConfig}
+      slug={Route.useParams().slug}
+      initialData={Route.useLoaderData()}
+    />
+  ),
+})
+```
+
+The tags are rendered server-side, so they are in the first response — which is what makes them worth having.
+
+### Legacy Vite SPA — `useCredlystHead`
+
+```tsx
+import { BlogPost, buildPostHead, isGone, useCredlystHead, useCredlystPost } from '@credlyst/blog'
+import { credlystConfig } from './credlyst.config'
+import { useParams } from 'react-router-dom'
+
+const seo = { siteUrl: 'https://acme.com', siteName: 'Acme' }
+
+export function PostPage() {
+  const { slug } = useParams()
+  const { data } = useCredlystPost(credlystConfig, slug)
+
+  useCredlystHead(
+    data && !isGone(data) ? buildPostHead(data.post, credlystConfig, seo) : null,
+  )
+
+  return <BlogPost config={credlystConfig} slug={slug} initialData={data} />
+}
+```
+
+It writes into `document.head` during layout — before paint, and before Lovable's crawler prerender snapshots the DOM. It removes the previous page's tags on navigation, so an SPA does not accumulate two canonicals. It touches nothing it did not write, and while loading it leaves whatever is there in place: wrong tags beat no tags, because one is a mis-titled search result and the other is an untitled one.
+
+### Index pages
+
+```tsx
+head: ({ loaderData }) => toTanStackHead(buildIndexHead(loaderData, credlystConfig, {
+  ...seo,
+  title: 'Insights',
+  description: 'Writing on publishing infrastructure.',
+})),
+```
+
+Page 2 onwards gets `— page 2` in the title, so a paginated blog does not read as duplicate content, plus `rel="prev"`/`rel="next"`.
+
+### Sitemap
+
+Credlyst writes `sitemap-blog.xml` alongside the snapshots. Get its URL with `sitemapUrl(config)` and either link it from your `robots.txt` or list it in a sitemap index:
+
+```
+Sitemap: https://xyz.supabase.co/storage/v1/object/public/lovable-snapshots/sites/YOUR_SITE_KEY/sitemap-blog.xml
+```
+
+It lists post URLs on **your** site, which requires the channel's `site_url` to be set in Credlyst (or the workspace canonical source set to external). Without either, Credlyst has no way to know where your posts live and the sitemap comes back empty.
+
+---
+
 ## Caching
 
 Two layers, plus the browser's.

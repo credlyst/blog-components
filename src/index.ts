@@ -72,3 +72,16 @@ export type { StateCopy } from './components/states'
 
 export { CredlystThemeProvider, defaultTheme, useTheme } from './theme'
 export type { CredlystTheme } from './theme'
+
+// SEO (PC-1.4). `buildPostHead` / `buildIndexHead` compute the tags;
+// `toTanStackHead` feeds a route's head(), `useCredlystHead` writes them into
+// document.head on the legacy Vite stack.
+export {
+  buildArticleJsonLd,
+  buildIndexHead,
+  buildPostHead,
+  metaDescription,
+  toTanStackHead,
+  useCredlystHead,
+} from './seo'
+export type { HeadDescriptor, LinkTag, MetaTag, SeoOptions, TanStackHead } from './seo'
