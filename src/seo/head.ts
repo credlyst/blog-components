@@ -30,6 +30,44 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { HeadDescriptor, LinkTag, MetaTag } from './meta'
 
 const MARKER = 'data-credlyst-seo'
+/** Marks a host-site tag we have temporarily displaced. */
+const DISPLACED = 'data-credlyst-displaced'
+
+/**
+ * The selector identifying the host site's version of a tag we are about to write.
+ *
+ * Found the hard way, on a real deployment (PC-1.6). Every Lovable project
+ * scaffolds static `og:title`, `description`, `og:type` and `twitter:card` tags
+ * in index.html. Appending ours after them leaves TWO of each in the document,
+ * and a crawler that takes the first occurrence reads the site's generic
+ * marketing values instead of the post's — so the blog page advertises itself as
+ * "CatScat - Revolutionary Cat Training Device" and `og:type: website`.
+ *
+ * Only the SPA stack is affected: TanStack renders the head server-side and its
+ * own head manager dedupes.
+ *
+ * The original rule here was "never touch an element we did not write", which is
+ * still right for anything unrelated — but a competing copy of a tag we are
+ * setting is not unrelated. So a conflicting tag is displaced rather than
+ * deleted: hidden with an attribute, ignored by the document while our version
+ * stands, and put back verbatim on cleanup. Leaving the site's own head exactly
+ * as we found it when the blog unmounts.
+ */
+function conflictSelectorFor(tag: MetaTag): string | null {
+  if (tag.property) return `meta[property="${tag.property}"]`
+  if (tag.name) return `meta[name="${tag.name}"]`
+  return null
+}
+
+/** Move the host's copies of a tag out of the document, remembering them. */
+function displaceConflicts(selector: string, store: Element[]): void {
+  document.head.querySelectorAll(selector).forEach(node => {
+    if (node.hasAttribute(MARKER)) return
+    node.setAttribute(DISPLACED, '')
+    store.push(node)
+    node.remove()
+  })
+}
 
 export interface TanStackHead {
   meta: Array<{ title?: string; name?: string; property?: string; content?: string }>
@@ -121,9 +159,24 @@ export function useCredlystHead(descriptor: HeadDescriptor | null): void {
     clearPrevious()
     const descriptor = current
 
+    // Host-site tags we displace for the lifetime of this descriptor, restored
+    // in the cleanup below so the site's own head is left as we found it.
+    const displaced: Element[] = []
+    const originalTitle = document.title
+
     if (descriptor.title) document.title = descriptor.title
-    for (const tag of descriptor.meta) applyMeta(tag)
-    for (const tag of descriptor.links) applyLink(tag)
+    for (const tag of descriptor.meta) {
+      const selector = conflictSelectorFor(tag)
+      if (selector) displaceConflicts(selector, displaced)
+      applyMeta(tag)
+    }
+    for (const tag of descriptor.links) {
+      // Only `canonical` is displaced. `prev`/`next` and anything else can
+      // legitimately coexist with a site's own links, and removing them would be
+      // the overreach the original rule guarded against.
+      if (tag.rel === 'canonical') displaceConflicts('link[rel="canonical"]', displaced)
+      applyLink(tag)
+    }
 
     if (descriptor.jsonLd) {
       const script = document.createElement('script')
@@ -133,7 +186,14 @@ export function useCredlystHead(descriptor: HeadDescriptor | null): void {
       document.head.appendChild(script)
     }
 
-    return () => clearPrevious()
+    return () => {
+      clearPrevious()
+      document.title = originalTitle
+      for (const node of displaced) {
+        node.removeAttribute(DISPLACED)
+        document.head.appendChild(node)
+      }
+    }
     // Keyed on the serialised descriptor rather than the object: it is rebuilt
     // on every render, so an identity comparison would rewrite the entire head
     // on every keystroke in the search box.

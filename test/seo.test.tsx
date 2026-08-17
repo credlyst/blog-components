@@ -261,6 +261,63 @@ describe('useCredlystHead — the legacy Vite path', () => {
     expect(document.head.querySelector('link[rel="canonical"]')).toBeTruthy()
   })
 
+  it('displaces the host site static tags instead of duplicating them', () => {
+    // Found on a real deployment (PC-1.6). Every Lovable project scaffolds
+    // static og:title / description / og:type in index.html. Appending ours
+    // leaves two of each, and a crawler taking the first reads the site's
+    // generic marketing values instead of the post's.
+    const staticOg = document.createElement('meta')
+    staticOg.setAttribute('property', 'og:title')
+    staticOg.setAttribute('content', 'CatScat — Revolutionary Cat Training')
+    document.head.appendChild(staticOg)
+
+    const staticDesc = document.createElement('meta')
+    staticDesc.setAttribute('name', 'description')
+    staticDesc.setAttribute('content', 'Transform your cat’s behaviour.')
+    document.head.appendChild(staticDesc)
+
+    const view = render(<Harness descriptor={buildPostHead(post, config, seo)} />)
+
+    const ogTitles = [...document.head.querySelectorAll('meta[property="og:title"]')]
+    expect(ogTitles).toHaveLength(1)
+    expect(ogTitles[0]!.getAttribute('content')).toBe('Shipping snapshots')
+
+    const descriptions = [...document.head.querySelectorAll('meta[name="description"]')]
+    expect(descriptions).toHaveLength(1)
+    expect(descriptions[0]!.getAttribute('content')).toBe('Publishing is the easy half.')
+
+    // ...and the site gets its own tags back untouched when the blog unmounts.
+    view.unmount()
+    const restored = [...document.head.querySelectorAll('meta[property="og:title"]')]
+    expect(restored).toHaveLength(1)
+    expect(restored[0]!.getAttribute('content')).toBe('CatScat — Revolutionary Cat Training')
+    expect(document.head.querySelectorAll('meta[name="description"]')).toHaveLength(1)
+
+    staticOg.remove()
+    staticDesc.remove()
+  })
+
+  it('restores the host title on unmount', () => {
+    document.title = 'CatScat'
+    const view = render(<Harness descriptor={buildPostHead(post, config, seo)} />)
+    expect(document.title).toBe('Shipping snapshots — Acme')
+    view.unmount()
+    expect(document.title).toBe('CatScat')
+  })
+
+  it('leaves unrelated link tags alone', () => {
+    // Displacing is only for tags we are actually setting. rel=prev/next and a
+    // site's own stylesheet links must survive.
+    const stylesheet = document.createElement('link')
+    stylesheet.setAttribute('rel', 'stylesheet')
+    stylesheet.setAttribute('href', '/site.css')
+    document.head.appendChild(stylesheet)
+
+    render(<Harness descriptor={buildPostHead(post, config, seo)} />)
+    expect(document.head.querySelector('link[rel="stylesheet"]')).toBeTruthy()
+    stylesheet.remove()
+  })
+
   it('never touches head elements it did not write', () => {
     const theirs = document.createElement('meta')
     theirs.setAttribute('name', 'viewport')
