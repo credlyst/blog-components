@@ -1,6 +1,6 @@
 {
   "name": "@credlyst/blog",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Drop-in React blog components that render content published from Credlyst. Works on Lovable's TanStack Start and legacy Vite stacks.",
   "license": "MIT",
   "repository": {

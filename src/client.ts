@@ -71,23 +71,70 @@ async function fetchJson<T>(url: string, options: FetchOptions = {}): Promise<{ 
   }
 }
 
+export interface FetchAndCacheResult<T> {
+  value: T
+  digest: string
+  changed: boolean
+}
+
+/**
+ * Requests currently in flight, keyed by cache key.
+ *
+ * Two components asking for the same object at the same moment, both with a
+ * cold cache, would otherwise both hit the network — and this is not a corner
+ * case, it is the documented pattern. On the legacy stack a page calls
+ * `useCredlystPost` to build its SEO head and then passes the result into
+ * `<BlogPost initialData={...}>`, which calls the same hook again. Two hook
+ * instances, one key, nothing cached yet: two requests for identical bytes on
+ * every first load. Measured on a real deployment (PC-1.3 AC3), which is where
+ * this was found.
+ *
+ * Coalescing here rather than in the hook because the hook is not the only
+ * caller — a TanStack loader and a component can race the same way.
+ */
+const inFlight = new Map<string, Promise<FetchAndCacheResult<unknown>>>()
+
 /**
  * Fetch, and record it in the cache.
  *
  * Returns the digest alongside the value so a caller can tell a real change
  * from a re-fetch of identical bytes — the substitute for an ETag comparison
  * that cross-origin CORS makes impossible.
+ *
+ * Concurrent calls for the same key share one request and one result. That
+ * includes `changed`: they are one fetch, so they get one answer about whether
+ * the bytes moved.
+ *
+ * NOTE the caller's `signal` deliberately does NOT reach the shared request.
+ * One component unmounting must not abort a fetch two others are waiting on,
+ * and a request that completes after its caller left still warms the cache for
+ * whoever comes next. Callers that care about their own abort check
+ * `signal.aborted` after awaiting — `useSnapshot` already does.
  */
 export async function fetchAndCache<T>(
   key: string,
   url: string,
   options: FetchOptions = {},
-): Promise<{ value: T; digest: string; changed: boolean }> {
+): Promise<FetchAndCacheResult<T>> {
+  const existing = inFlight.get(key)
+  if (existing) return existing as Promise<FetchAndCacheResult<T>>
+
   const previous = readCache<T>(key)
-  const { value, serialised } = await fetchJson<T>(url, options)
-  const digest = digestOf(serialised)
-  writeCache(key, value, serialised)
-  return { value, digest, changed: previous?.digest !== digest }
+  const request = (async (): Promise<FetchAndCacheResult<T>> => {
+    const { value, serialised } = await fetchJson<T>(url, { fetchImpl: options.fetchImpl })
+    const digest = digestOf(serialised)
+    writeCache(key, value, serialised)
+    return { value, digest, changed: previous?.digest !== digest }
+  })()
+
+  inFlight.set(key, request as Promise<FetchAndCacheResult<unknown>>)
+  try {
+    return await request
+  } finally {
+    // Cleared on failure as well as success, or one network blip would pin a
+    // rejected promise to this key and every later call would replay the error.
+    inFlight.delete(key)
+  }
 }
 
 export function indexCacheKey(config: CredlystConfig, page: number): string {

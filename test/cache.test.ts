@@ -132,6 +132,93 @@ describe('fetchAndCache', () => {
   })
 })
 
+describe('in-flight deduplication', () => {
+  it('shares one request between concurrent callers for the same key', async () => {
+    // The pattern that found this: a page calls useCredlystPost for its SEO
+    // head and passes the result into <BlogPost initialData>, which calls the
+    // same hook again. Two instances, one key, cold cache — two requests for
+    // identical bytes on every first load, measured on a real deployment.
+    let resolve!: (r: Response) => void
+    const fetchImpl = vi.fn<typeof fetch>().mockReturnValue(
+      new Promise<Response>(r => {
+        resolve = r
+      }),
+    )
+
+    const a = fetchAndCache('k', 'https://x/index.json', { fetchImpl })
+    const b = fetchAndCache('k', 'https://x/index.json', { fetchImpl })
+
+    resolve({
+      ok: true,
+      status: 200,
+      text: async () => '{"n":1}',
+      headers: new Headers(),
+    } as unknown as Response)
+
+    const [first, second] = await Promise.all([a, b])
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(first.value).toEqual({ n: 1 })
+    expect(second.value).toEqual({ n: 1 })
+    // One fetch, one answer about whether the bytes moved.
+    expect(first.changed).toBe(second.changed)
+  })
+
+  it('does not coalesce across different keys', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => '{"n":1}',
+      headers: new Headers(),
+    } as unknown as Response)
+
+    await Promise.all([
+      fetchAndCache('a', 'https://x/a.json', { fetchImpl }),
+      fetchAndCache('b', 'https://x/b.json', { fetchImpl }),
+    ])
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the key after a failure, so a blip does not pin an error', async () => {
+    // Without the finally, a rejected promise would stay in the map and every
+    // later call for that key would replay the same failure forever.
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => '{"n":2}',
+        headers: new Headers(),
+      } as unknown as Response)
+
+    await expect(fetchAndCache('k', 'https://x/index.json', { fetchImpl })).rejects.toThrow(
+      'network down',
+    )
+
+    const retry = await fetchAndCache<{ n: number }>('k', 'https://x/index.json', { fetchImpl })
+    expect(retry.value).toEqual({ n: 2 })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a fresh request once the previous one has settled', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => '{"n":1}',
+      headers: new Headers(),
+    } as unknown as Response)
+
+    await fetchAndCache('k', 'https://x/index.json', { fetchImpl })
+    await fetchAndCache('k', 'https://x/index.json', { fetchImpl })
+
+    // Sequential calls are not concurrent, so they are not coalesced — the
+    // cache TTL, not this map, decides whether the second one was necessary.
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('the CORS constraint', () => {
   it('never passes a cache mode that would disable browser revalidation', async () => {
     // `cache: 'no-store'` would turn every refresh into a full download and
